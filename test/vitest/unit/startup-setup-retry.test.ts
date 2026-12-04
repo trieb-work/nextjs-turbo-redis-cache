@@ -303,4 +303,18 @@ describe('tag map setup after a failed start', () => {
       { timeout: 5_000, interval: 200 },
     );
   });
+
+  it('CacheComponentsHandler.refreshTags() resolves and logs while setup retries', async () => {
+    redisState.hscanFailuresLeft = Number.POSITIVE_INFINITY;
+    vi.resetModules();
+    const { getRedisCacheComponentsHandler } = await import('../../../src');
+    const handler = getRedisCacheComponentsHandler({ keyPrefix: 'retry:' });
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(await outcomeWithin(handler.refreshTags(), 1_000)).toBe('resolved');
+    const logged = vi
+      .mocked(console.error)
+      .mock.calls.map((call) => String(call[0]));
+    expect(logged.some((line) => line.includes('refreshTags()'))).toBe(true);
+  });
 });
