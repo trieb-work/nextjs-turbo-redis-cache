@@ -7,6 +7,7 @@ describe('isEnvFlagEnabled', () => {
   });
 
   it('is disabled when the variable is unset', () => {
+    vi.stubEnv('DEBUG_CACHE_HANDLER', undefined);
     expect(isEnvFlagEnabled('DEBUG_CACHE_HANDLER')).toBe(false);
   });
 
