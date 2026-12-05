@@ -112,12 +112,6 @@ export function redisErrorHandler<T extends Promise<unknown>>(
   }) as T;
 }
 
-function isAbortError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const err = error as { name?: unknown; code?: unknown };
-  return err.name === 'AbortError' || err.code === 'ABORT_ERR';
-}
-
 if (isEnvFlagEnabled('DEBUG_CACHE_HANDLER')) {
   // This is a test to check if the event loop is lagging. If it lags, increase CPU of container
   setInterval(() => {
@@ -813,7 +807,8 @@ export default class RedisStringsHandler {
         await this.valueSerializer.serialize(cacheEntry);
 
       // pre seed data into deduplicated get client. This will reduce redis load by not requesting
-      // the same value from redis which was just set.
+      // the same value from redis which was just set. It also replaces a cached miss, so that reads
+      // on this instance during the redis SET do not return the old result.
       if (this.redisGetDeduplication) {
         this.redisDeduplicationHandler.seedRequestReturn(
           key,
@@ -836,6 +831,14 @@ export default class RedisStringsHandler {
           ...(expireAt ? { EX: expireAt } : {}),
         }),
       );
+
+      // When the new value is in redis, remove the old copy from the in-memory deduplication cache
+      // of every instance. Otherwise the other instances serve the old value for up to inMemoryCachingTime.
+      // This also removes the seed on this instance, so its next read gets the new value from redis.
+      const invalidateDeduplicationCacheOperation =
+        this.redisGetDeduplication && this.inMemoryCachingTime > 0
+          ? setOperation.then(() => this.inMemoryDeduplicationCache.delete(key))
+          : undefined;
 
       debug(
         'blue',
@@ -877,7 +880,11 @@ export default class RedisStringsHandler {
       );
 
       await untilDeadline(
-        Promise.all([setOperation, setTagsOperation]),
+        Promise.all([
+          setOperation,
+          setTagsOperation,
+          invalidateDeduplicationCacheOperation,
+        ]),
         AbortSignal.timeout(this.writeTimeoutMs),
       );
     } catch (error) {
