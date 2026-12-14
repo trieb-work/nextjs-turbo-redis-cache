@@ -191,11 +191,12 @@ lint-and-unit                        → Lint + Unit Tests + Coverage
   └── e2e                            → Matrix: Playwright against 16.0, 16.2, 16.3, 16.4
 ```
 
-`lint-and-unit` runs first as a gate. All other jobs run in parallel after it passes.
+`lint-and-unit` runs first as a gate for the integration and e2e jobs. They run in parallel after it passes.
 
 | CI Job                         | Test App(s)                                                                                                                                     | What runs                                                       |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
 | `lint-and-unit`                | —                                                                                                                                               | `pnpm lint` + `pnpm test:unit:coverage`                         |
+| `redis-scripts`                | —                                                                                                                                               | `pnpm test:integration:redis-scripts`                           |
 | `integration`                  | `next-app-15-4-11`, `next-app-16-0-11`, `next-app-16-2-6`, `next-app-16-3-0`, `next-app-16-4-2`                                                 | `pnpm test:integration` (per matrix entry)                      |
 | `integration-pages`            | `next-pages-16-2-6`, `next-pages-16-3-0`, `next-pages-16-4-2`                                                                                   | `pnpm test:integration:pages`                                   |
 | `integration-build-id-prefix`  | `next-app-15-4-11`                                                                                                                              | `pnpm test:integration:build-id-prefix`                         |
