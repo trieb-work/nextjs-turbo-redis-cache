@@ -190,6 +190,14 @@ export type CreateRedisStringsHandlerOptions = {
    * @default 1209600 (14 days)
    */
   defaultStaleAge?: number;
+  /** Age in milliseconds after which `revalidateTag()` removes the record of a
+   *  revalidated implicit tag (`revalidatePath()`). Without it, a record
+   *  can stay for good, so the map can grow with each revalidated path. Set it above the longest
+   *  lifetime of your cache entries: an entry that is older than its removed
+   *  record is served again as if it were fresh.
+   * @default 0 (records stay)
+   */
+  revalidatedTagsMaxAgeMs?: number;
   /** Function to calculate expire age (redis TTL value) from stale age
    * @default Production: staleAge * 2, Other: staleAge * 1.2
    */
@@ -295,6 +303,7 @@ export default class RedisStringsHandler {
   private redisGetDeduplication: boolean;
   private inMemoryCachingTime: number;
   private defaultStaleAge: number;
+  private revalidatedTagsMaxAgeMs: number;
   private estimateExpireAge: (staleAge: number) => number;
   private killContainerOnErrorThreshold: number;
   private valueSerializer: CacheValueSerializer;
@@ -323,6 +332,7 @@ export default class RedisStringsHandler {
     redisGetDeduplication = true,
     inMemoryCachingTime = 10_000,
     defaultStaleAge = 60 * 60 * 24 * 14,
+    revalidatedTagsMaxAgeMs = 0,
     estimateExpireAge = (staleAge) =>
       process.env.VERCEL_ENV === 'production' ? staleAge * 2 : staleAge * 1.2,
     killContainerOnErrorThreshold = process.env
@@ -339,6 +349,7 @@ export default class RedisStringsHandler {
       this.redisGetDeduplication = redisGetDeduplication;
       this.inMemoryCachingTime = inMemoryCachingTime;
       this.defaultStaleAge = defaultStaleAge;
+      this.revalidatedTagsMaxAgeMs = revalidatedTagsMaxAgeMs;
       this.estimateExpireAge = estimateExpireAge;
       this.killContainerOnErrorThreshold = killContainerOnErrorThreshold;
       this.revalidateTagDeleteConcurrency = Math.max(
@@ -1008,6 +1019,19 @@ export default class RedisStringsHandler {
             now,
           );
           writes.push(this.revalidatedTagsMap.set(tag, now));
+        }
+      }
+
+      if (this.revalidatedTagsMaxAgeMs > 0) {
+        const cutoff = Date.now() - this.revalidatedTagsMaxAgeMs;
+        const expiredTags = [...this.revalidatedTagsMap.entries()]
+          .filter(([, revalidatedAt]) => revalidatedAt < cutoff)
+          .map(([tag]) => tag);
+        // Not part of the invalidation, so a failure must not fail it.
+        if (expiredTags.length > 0) {
+          void this.revalidatedTagsMap.delete(expiredTags).catch((err) => {
+            console.error('Error while removing old tag records:', err);
+          });
         }
       }
 
