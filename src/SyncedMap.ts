@@ -61,6 +61,7 @@ export class SyncedMap<V> {
   private subscriberSetup?: Promise<void>;
   private sync?: Promise<void>;
   private resyncNeeded = false;
+  private changedDuringSync?: Set<string>;
 
   constructor(options: SyncedMapOptions) {
     this.client = options.client;
@@ -98,10 +99,13 @@ export class SyncedMap<V> {
     this.sync ??= (async () => {
       do {
         this.resyncNeeded = false;
+        // A reconnect only needs the hash. Leave orphan cleanup to startup
+        // and the periodic scan so recovery cannot delete a peer's new keys.
+        const firstSubscription = !this.subscriberClient;
         await this.reconnectSubscriber();
         if (!this.customizedSync?.withoutRedisHashmap) {
           await this.retryUntilSuccess('Initial sync', () =>
-            this.initialSync(),
+            this.initialSync(firstSubscription),
           );
         }
       } while (this.resyncNeeded);
@@ -154,12 +158,15 @@ export class SyncedMap<V> {
     }
   }
 
-  private async initialSync() {
+  private async initialSync(cleanOrphans = true) {
     // Redis cursors are opaque uint64 strings. redis@4's hScan() coerces them
     // through Number(), which loses precision above 2^53-1 and can loop forever
     // on large keyspaces (see issue #97). Bypass with sendCommand until redis ^5,
     // where SCAN/HSCAN keep cursor as a string.
     let cursor = '0';
+    const loaded = new Map<string, V>();
+    const changed = new Set<string>();
+    this.changedDuringSync = changed;
 
     try {
       do {
@@ -175,23 +182,29 @@ export class SyncedMap<V> {
             String(this.querySize),
           ]),
         )) as [string, string[]];
+        if (this.resyncNeeded) return;
         for (let i = 0; i < tuples.length; i += 2) {
           const field = tuples[i];
           if (this.filterKeys(field)) {
-            this.map.set(field, JSON.parse(tuples[i + 1]));
+            loaded.set(field, JSON.parse(tuples[i + 1]));
           }
         }
         cursor = nextCursor;
       } while (cursor !== '0');
 
-      // sharedTagsMap keys are cache keys (Redis strings). Tag-manifest maps
-      // use tag names as hash fields — those never appear in SCAN.
-      if (!this.customizedSync?.withoutOrphanCleanup) {
+      // HSCAN can return a value from before a local write or sync message.
+      // Keep the latest live value, including any deletion, for those keys.
+      for (const key of changed) {
+        if (this.map.has(key)) loaded.set(key, this.map.get(key)!);
+        else loaded.delete(key);
+      }
+      this.map = loaded;
+
+      if (cleanOrphans && !this.customizedSync?.withoutOrphanCleanup) {
         await this.cleanupKeysNotInRedis();
       }
-    } catch (error) {
-      console.error('Error during initial sync:', error);
-      throw error;
+    } finally {
+      this.changedDuringSync = undefined;
     }
   }
 
@@ -213,6 +226,7 @@ export class SyncedMap<V> {
             String(this.querySize),
           ]),
         )) as [string, string[]];
+        if (this.resyncNeeded) return;
         remoteKeys = remoteKeys.concat(keys);
         cursor = nextCursor;
       } while (cursor !== '0');
@@ -223,9 +237,12 @@ export class SyncedMap<V> {
 
       const keysToDelete: string[] = [];
       for (const key of this.map.keys()) {
-        const keyStr = key as unknown as string;
-        if (!remoteKeysSet.has(keyStr) && this.filterKeys(keyStr)) {
-          keysToDelete.push(keyStr);
+        if (
+          !remoteKeysSet.has(key) &&
+          !this.changedDuringSync?.has(key) &&
+          this.filterKeys(key)
+        ) {
+          keysToDelete.push(key);
         }
       }
 
@@ -241,11 +258,27 @@ export class SyncedMap<V> {
   private setupPeriodicResync() {
     if (this.resyncIntervalMs && this.resyncIntervalMs > 0) {
       setInterval(() => {
-        this.initialSync().catch((error) => {
-          console.error('Error during periodic resync:', error);
-        });
+        if (this.sync) return;
+        this.sync = this.initialSync()
+          .catch((error) => {
+            console.error('Error during periodic resync:', error);
+          })
+          .finally(() => {
+            this.sync = undefined;
+            if (this.resyncNeeded) void this.subscribeAndSync();
+          });
       }, this.resyncIntervalMs);
     }
+  }
+
+  private setLocal(key: string, value: V) {
+    this.changedDuringSync?.add(key);
+    this.map.set(key, value);
+  }
+
+  private deleteLocal(key: string) {
+    this.changedDuringSync?.add(key);
+    this.map.delete(key);
   }
 
   private async setupPubSub(subscriber: Client) {
@@ -253,12 +286,12 @@ export class SyncedMap<V> {
       const syncMessage: SyncMessage<V> = JSON.parse(message);
       if (syncMessage.type === 'insert') {
         if (syncMessage.key !== undefined && syncMessage.value !== undefined) {
-          this.map.set(syncMessage.key, syncMessage.value);
+          this.setLocal(syncMessage.key, syncMessage.value);
         }
       } else if (syncMessage.type === 'delete') {
         if (syncMessage.keys) {
           for (const key of syncMessage.keys) {
-            this.map.delete(key);
+            this.deleteLocal(key);
           }
         }
       }
@@ -468,7 +501,7 @@ export class SyncedMap<V> {
       key,
       JSON.stringify(value)?.substring(0, 100),
     );
-    this.map.set(key, value);
+    this.setLocal(key, value);
     const operations = [];
 
     // This is needed if we only want to sync delete commands. This is especially useful for non serializable data like a promise map
@@ -527,7 +560,7 @@ export class SyncedMap<V> {
     const operations = [];
 
     for (const key of keysArray) {
-      this.map.delete(key);
+      this.deleteLocal(key);
     }
 
     if (!this.customizedSync?.withoutRedisHashmap) {
