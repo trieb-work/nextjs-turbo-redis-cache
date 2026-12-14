@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
-import { parseEnvInt } from '../../../src/utils/env';
+import { parseEnvInt, parseEnvTimeout } from '../../../src/utils/env';
 
 const hoisted = vi.hoisted(() => ({ store: new Map<string, string>() }));
 
@@ -43,6 +43,7 @@ describe('parseEnvInt', () => {
     ['not an integer', '1.5', 7],
     ['below the minimum', '-5', 7],
     ['a valid number', '250', 250],
+    ['above the timer limit', '2147483648', 2_147_483_648],
     ['zero', '0', 0],
   ])(
     'returns the expected value when the variable is %s',
@@ -58,13 +59,24 @@ describe('parseEnvInt', () => {
   });
 });
 
-describe('invalid REDIS_COMMAND_TIMEOUT_MS', () => {
+describe('Redis timeouts', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    hoisted.store.clear();
   });
 
-  it('uses the default timeout, so reads from Redis still work', async () => {
-    vi.stubEnv('REDIS_COMMAND_TIMEOUT_MS', 'abc');
+  it.each([
+    ['2147483647', 2_147_483_647],
+    ['2147483648', 250],
+  ])('uses the Node timer limit for %s ms', (value, expected) => {
+    vi.stubEnv('REDIS_WRITE_TIMEOUT_MS', value);
+    expect(parseEnvTimeout('REDIS_WRITE_TIMEOUT_MS', 250)).toBe(expected);
+  });
+
+  it.each(['abc', '1e10'])('reads a page with timeout %s', async (value) => {
+    vi.stubEnv('REDIS_COMMAND_TIMEOUT_MS', value);
+    vi.stubEnv('REDIS_WRITE_TIMEOUT_MS', value);
     vi.resetModules();
     const { default: RedisStringsHandler } = await import(
       '../../../src/RedisStringsHandler'
@@ -95,5 +107,33 @@ describe('invalid REDIS_COMMAND_TIMEOUT_MS', () => {
     });
 
     expect((entry?.value as { html?: string } | undefined)?.html).toBe('v1');
+  });
+
+  it('can write and read a Cache Components entry when both timeouts overflow', async () => {
+    vi.stubEnv('REDIS_COMMAND_TIMEOUT_MS', '1e10');
+    vi.stubEnv('REDIS_WRITE_TIMEOUT_MS', '1e10');
+    vi.resetModules();
+    const { getRedisCacheComponentsHandler } = await import(
+      '../../../src/CacheComponentsHandler'
+    );
+    const handler = getRedisCacheComponentsHandler({
+      keyPrefix: 'env:',
+      redisGetDeduplication: false,
+    });
+
+    await handler.set(
+      'item',
+      Promise.resolve({
+        value: new Blob(['ok']).stream(),
+        tags: [],
+        stale: 1,
+        timestamp: Date.now(),
+        expire: 600,
+        revalidate: 60,
+      }),
+    );
+
+    const entry = await handler.get('item', []);
+    expect(await new Response(entry?.value).text()).toBe('ok');
   });
 });

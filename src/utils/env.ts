@@ -13,3 +13,9 @@ export function parseEnvInt(
   const value = Number(raw);
   return Number.isInteger(value) && value >= min ? value : fallback;
 }
+
+export function parseEnvTimeout(name: string, fallback: number): number {
+  const ms = parseEnvInt(name, fallback, { min: 1 });
+  // Node timers reduce larger delays to 1 ms or reject them.
+  return ms <= 2_147_483_647 ? ms : fallback;
+}

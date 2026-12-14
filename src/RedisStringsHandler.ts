@@ -5,10 +5,10 @@ import { debug, isEnvFlagEnabled } from './utils/debug';
 import { CacheValueSerializer, jsonCacheValueSerializer } from './serializer';
 import { resolveCacheEntryTtlSeconds } from './utils/cacheTtl';
 import { shouldDeferRedisConnection } from './utils/redisConnection';
+import { parseEnvInt, parseEnvTimeout } from './utils/env';
 import { AbortableGet, createAbortableGet } from './utils/abortableGet';
 import { RedisTimeoutError, untilDeadline } from './utils/deadline';
 import { clusterSafeUnlink } from './utils/clusterSafeUnlink';
-import { parseEnvInt } from './utils/env';
 
 export type Client = ReturnType<typeof createClient>;
 
@@ -313,10 +313,8 @@ export default class RedisStringsHandler {
       process.env.VERCEL_URL ||
       'UNDEFINED_URL_',
     sharedTagsKey = '__sharedTags__',
-    getTimeoutMs = parseEnvInt('REDIS_COMMAND_TIMEOUT_MS', 500, { min: 1 }),
-    writeTimeoutMs = parseEnvInt('REDIS_WRITE_TIMEOUT_MS', getTimeoutMs, {
-      min: 1,
-    }),
+    getTimeoutMs = parseEnvTimeout('REDIS_COMMAND_TIMEOUT_MS', 500),
+    writeTimeoutMs = parseEnvTimeout('REDIS_WRITE_TIMEOUT_MS', getTimeoutMs),
     revalidateTagQuerySize = 250,
     avgResyncIntervalMs = 60 * 60 * 1_000,
     redisGetDeduplication = true,

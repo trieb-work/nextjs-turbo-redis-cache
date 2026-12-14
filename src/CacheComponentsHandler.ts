@@ -22,7 +22,7 @@ import {
   persistableTagManifest,
   type TagManifestEntry,
 } from './utils/tagRevalidation';
-import { parseEnvInt } from './utils/env';
+import { parseEnvInt, parseEnvTimeout } from './utils/env';
 
 export interface CacheComponentsEntry {
   value: ReadableStream<Uint8Array>;
@@ -128,10 +128,8 @@ class RedisCacheComponentsHandler implements CacheComponentsHandler {
         : 'redis://localhost:6379',
     database = process.env.VERCEL_ENV === 'production' ? 0 : 1,
     keyPrefix,
-    getTimeoutMs = parseEnvInt('REDIS_COMMAND_TIMEOUT_MS', 500, { min: 1 }),
-    writeTimeoutMs = parseEnvInt('REDIS_WRITE_TIMEOUT_MS', getTimeoutMs, {
-      min: 1,
-    }),
+    getTimeoutMs = parseEnvTimeout('REDIS_COMMAND_TIMEOUT_MS', 500),
+    writeTimeoutMs = parseEnvTimeout('REDIS_WRITE_TIMEOUT_MS', getTimeoutMs),
     revalidateTagQuerySize = 250,
     avgResyncIntervalMs = 60 * 60 * 1_000,
     redisGetDeduplication = true,
