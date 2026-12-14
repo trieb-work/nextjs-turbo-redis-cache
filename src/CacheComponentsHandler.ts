@@ -87,12 +87,6 @@ async function streamToBuffer(
   return result;
 }
 
-async function encodeValue(
-  stream: ReadableStream<Uint8Array>,
-): Promise<string> {
-  return Buffer.from(await streamToBuffer(stream)).toString('base64');
-}
-
 function decodeValue(base64: string): ReadableStream<Uint8Array> {
   const buffer = new Uint8Array(Buffer.from(base64, 'base64'));
   return new ReadableStream<Uint8Array>({
@@ -459,7 +453,9 @@ class RedisCacheComponentsHandler implements CacheComponentsHandler {
       const entry = await pendingEntry;
 
       const stored: StoredCacheEntry = {
-        value: await encodeValue(entry.value),
+        value: Buffer.from(await streamToBuffer(entry.value)).toString(
+          'base64',
+        ),
         tags: Array.isArray(entry.tags) ? [...entry.tags] : [],
         stale: Number(entry.stale),
         timestamp: Number(entry.timestamp),
