@@ -190,12 +190,11 @@ export type CreateRedisStringsHandlerOptions = {
    * @default 1209600 (14 days)
    */
   defaultStaleAge?: number;
-  /** Age in milliseconds after which `revalidateTag()` removes the record of a
-   *  revalidated implicit tag (`revalidatePath()`). Without it, a record
-   *  can stay for good, so the map can grow with each revalidated path. Set it above the longest
-   *  lifetime of your cache entries: an entry that is older than its removed
-   *  record is served again as if it were fresh.
-   * @default 0 (records stay)
+  /** Maximum age in milliseconds for implicit tag records from `revalidatePath()`.
+   * After a successful `revalidateTag()`, a background pass checks up to 100
+   * records if no pass is in progress. Set the age above the longest cache
+   * entry lifetime. Removing a record too soon can make stale entries appear fresh.
+   * @default 0 (cleanup disabled)
    */
   revalidatedTagsMaxAgeMs?: number;
   /** Function to calculate expire age (redis TTL value) from stale age
@@ -249,6 +248,7 @@ export type CreateRedisStringsHandlerOptions = {
 // bounded UNLINK workers. Batch the keys, and cap each message so a very
 // large tag cannot produce an unbounded pub/sub payload either.
 const LOCAL_CACHE_DELETE_BATCH_SIZE = 500;
+const TAG_CLEANUP_BATCH_SIZE = 100;
 
 // Identifier prefix used by Next.js to mark automatically generated cache tags
 // These tags are created internally by Next.js for route-based invalidation
@@ -304,6 +304,8 @@ export default class RedisStringsHandler {
   private inMemoryCachingTime: number;
   private defaultStaleAge: number;
   private revalidatedTagsMaxAgeMs: number;
+  private tagCleanupIterator?: IterableIterator<[string, number]>;
+  private tagCleanupPending = false;
   private estimateExpireAge: (staleAge: number) => number;
   private killContainerOnErrorThreshold: number;
   private valueSerializer: CacheValueSerializer;
@@ -978,6 +980,34 @@ export default class RedisStringsHandler {
     }
   }
 
+  private scheduleTagCleanup() {
+    if (this.revalidatedTagsMaxAgeMs <= 0 || this.tagCleanupPending) return;
+
+    this.tagCleanupPending = true;
+    setImmediate(async () => {
+      try {
+        const cutoff = Date.now() - this.revalidatedTagsMaxAgeMs;
+        const expired: [string, number][] = [];
+        this.tagCleanupIterator ??= this.revalidatedTagsMap.entries();
+        for (let i = 0; i < TAG_CLEANUP_BATCH_SIZE; i++) {
+          const next = this.tagCleanupIterator.next();
+          if (next.done) {
+            this.tagCleanupIterator = undefined;
+            break;
+          }
+          if (next.value[1] < cutoff) expired.push(next.value);
+        }
+        if (expired.length > 0) {
+          await this.revalidatedTagsMap.expireTags(expired);
+        }
+      } catch (error) {
+        console.error('Error while removing old tag records:', error);
+      } finally {
+        this.tagCleanupPending = false;
+      }
+    });
+  }
+
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   public async revalidateTag(tagOrTags: string | string[], ...rest: any[]) {
     try {
@@ -1019,19 +1049,6 @@ export default class RedisStringsHandler {
             now,
           );
           writes.push(this.revalidatedTagsMap.set(tag, now));
-        }
-      }
-
-      if (this.revalidatedTagsMaxAgeMs > 0) {
-        const cutoff = Date.now() - this.revalidatedTagsMaxAgeMs;
-        const expiredTags = [...this.revalidatedTagsMap.entries()]
-          .filter(([, revalidatedAt]) => revalidatedAt < cutoff)
-          .map(([tag]) => tag);
-        // Not part of the invalidation, so a failure must not fail it.
-        if (expiredTags.length > 0) {
-          void this.revalidatedTagsMap.delete(expiredTags).catch((err) => {
-            console.error('Error while removing old tag records:', err);
-          });
         }
       }
 
@@ -1124,6 +1141,7 @@ export default class RedisStringsHandler {
         Promise.all(writes),
         AbortSignal.timeout(this.writeTimeoutMs),
       );
+      this.scheduleTagCleanup();
       debug(
         'red',
         'RedisStringsHandler.revalidateTag() finished delete operations',
