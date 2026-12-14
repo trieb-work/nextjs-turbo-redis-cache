@@ -53,31 +53,9 @@ vi.mock('redis', () => {
   };
 });
 
-vi.mock('../../src/SyncedMap', () => {
-  class SyncedMap {
-    static waitUntilAllReady = vi.fn(async () => undefined);
-    get = vi.fn(() => undefined);
-    set = vi.fn(async () => undefined);
-    delete = vi.fn(async () => undefined);
-    entries = vi.fn(function* () {
-      return;
-    });
-
-    constructor() {}
-  }
-
-  return { SyncedMap };
-});
-
-describe('RedisStringsHandler', () => {
-  beforeEach(() => {
-    vi.restoreAllMocks();
-    // Many tests replace the tag maps with plain fakes.
-    vi.spyOn(SyncedMap, 'waitUntilAllReady').mockResolvedValue(undefined);
-  });
-
+describe('RedisStringsHandler GET timeouts', () => {
   afterEach(() => {
-    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
   });
 
   // getTimeoutMs for the timeout tests. Small enough to keep the tests fast,
@@ -184,32 +162,17 @@ describe('RedisStringsHandler', () => {
     expect(consoleErrorSpy).not.toHaveBeenCalled();
     expect(stalledGet).toHaveBeenCalledTimes(1);
   });
+});
 
-  it('does not leave the readiness timeout timer pending after an operation', async () => {
-    vi.useFakeTimers();
-    try {
-      const handler = new RedisStringsHandler({
-        redisUrl: 'redis://localhost:6379',
-        keyPrefix: 'test:',
-        database: 0,
-        getTimeoutMs: 1,
-        redisGetDeduplication: false,
-      });
+describe('RedisStringsHandler', () => {
+  beforeEach(() => {
+    // These tests replace the tag maps with plain fakes.
+    vi.spyOn(SyncedMap, 'waitUntilAllReady').mockResolvedValue(undefined);
+  });
 
-      const timersBefore = vi.getTimerCount();
-      await handler.get('missing-key', {
-        kind: 'APP_PAGE',
-        isRoutePPREnabled: false,
-        isFallback: false,
-      });
-
-      // No timer may stay pending after get(), because pending timers retain
-      // the ambient async context (and with it, in a Next.js server, the
-      // whole per-request object graph).
-      expect(vi.getTimerCount()).toBe(timersBefore);
-    } finally {
-      vi.useRealTimers();
-    }
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
 
   it('skips Redis work in revalidateTag during next build', async () => {

@@ -26,6 +26,7 @@ const redisState = {
   hscanCalls: 0,
   getCalls: 0,
   hscanHold: undefined as Deferred | undefined,
+  scanHold: undefined as Deferred | undefined,
   subscriberConnectHold: undefined as Deferred | undefined,
   duplicates: [] as MockClient[],
   // Fields of the shared Redis hash, and the matching Redis string keys.
@@ -73,21 +74,28 @@ function createMockClient() {
       }
       return { 'notify-keyspace-events': 'Exe' };
     },
-    async subscribe() {},
+    async subscribe(channel: string, receive: (message: string) => void) {
+      client.on(channel, (message) => receive(String(message)));
+    },
     async sendCommand(args: string[]) {
       if (args[0] === 'HSCAN') {
         redisState.hscanCalls++;
         const hold = redisState.hscanHold;
         redisState.hscanHold = undefined;
+        const fields = [...redisState.hash].flat();
         await hold?.promise;
         if (redisState.hscanFailuresLeft > 0) {
           redisState.hscanFailuresLeft--;
           throw socketClosed();
         }
-        return ['0', [...redisState.hash].flat()];
+        return ['0', fields];
       }
       if (args[0] === 'SCAN') {
-        return ['0', [...redisState.hash.keys()].map((key) => 'retry:' + key)];
+        const keys = [...redisState.hash.keys()].map((key) => 'retry:' + key);
+        const hold = redisState.scanHold;
+        redisState.scanHold = undefined;
+        await hold?.promise;
+        return ['0', keys];
       }
       return ['0', []];
     },
@@ -98,7 +106,8 @@ function createMockClient() {
     async hSet() {
       return 1;
     },
-    async hDel() {
+    async hDel(_hash: string, fields: string[]) {
+      for (const field of fields) redisState.hash.delete(field);
       return 1;
     },
     async publish() {
@@ -147,6 +156,7 @@ describe('tag map setup after a failed start', () => {
     redisState.hscanCalls = 0;
     redisState.getCalls = 0;
     redisState.hscanHold = undefined;
+    redisState.scanHold = undefined;
     redisState.subscriberConnectHold = undefined;
     redisState.duplicates = [];
     redisState.hash = new Map();
@@ -154,6 +164,7 @@ describe('tag map setup after a failed start', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -227,6 +238,52 @@ describe('tag map setup after a failed start', () => {
     expect(map.get('tagged-entry')).toEqual(['article:42']);
   });
 
+  it('keeps newer subscriber changes when an older HSCAN reply arrives after reconnect', async () => {
+    redisState.hash.set('page', '["old"]');
+    redisState.hash.set('removed', '["old"]');
+    const map = await createSyncedMap();
+    await map.waitUntilReady();
+
+    const hscan = deferred();
+    redisState.hscanHold = hscan;
+    redisState.duplicates[0].emit('error', socketClosed());
+    await vi.waitFor(() => expect(redisState.hscanHold).toBeUndefined());
+    const subscriber = redisState.duplicates[1];
+    const channel = 'retry::sync-channel:__sharedTags__';
+    redisState.hash.set('page', '["new"]');
+    subscriber.emit(
+      channel,
+      JSON.stringify({ type: 'insert', key: 'page', value: ['new'] }),
+    );
+    subscriber.emit(
+      channel,
+      JSON.stringify({ type: 'delete', keys: ['removed'] }),
+    );
+    hscan.resolve();
+
+    await vi.waitFor(() => map.waitUntilReady());
+    expect(map.get('page')).toEqual(['new']);
+    expect(map.has('removed')).toBe(false);
+  });
+
+  it('keeps the tag record of a key written during the orphan scan', async () => {
+    const scan = deferred();
+    redisState.scanHold = scan;
+    const map = await createSyncedMap();
+    await vi.waitFor(() => expect(redisState.scanHold).toBeUndefined());
+
+    redisState.hash.set('page', '["new"]');
+    redisState.duplicates[0].emit(
+      'retry::sync-channel:__sharedTags__',
+      JSON.stringify({ type: 'insert', key: 'page', value: ['new'] }),
+    );
+    scan.resolve();
+    await map.waitUntilReady();
+
+    expect(redisState.hash.has('page')).toBe(true);
+    expect(map.get('page')).toEqual(['new']);
+  });
+
   it('loads entries stored while the subscriber was still connecting at startup', async () => {
     const connect = deferred();
     redisState.subscriberConnectHold = connect;
@@ -240,22 +297,20 @@ describe('tag map setup after a failed start', () => {
     expect(map.get('tagged-entry')).toEqual(['article:42']);
   });
 
-  it('a wait on several maps fails when a ready map loses its subscriber', async () => {
+  it('rejects the wait and clears its timer when a ready map loses its subscriber', async () => {
     const { SyncedMap } = await import('../../../src/SyncedMap');
     const sharedTags = await createSyncedMap();
     await vi.waitFor(() => sharedTags.waitUntilReady(), { timeout: 3_000 });
 
-    const hscan = deferred();
-    redisState.hscanHold = hscan;
+    vi.useFakeTimers();
+    redisState.subscriberConnectHold = deferred();
     const revalidatedTags = await createSyncedMap();
     const waiting = SyncedMap.waitUntilAllReady([sharedTags, revalidatedTags]);
-    await new Promise((r) => setTimeout(r, 20));
+    expect(vi.getTimerCount()).toBe(1);
 
-    redisState.subscriberConnectHold = deferred();
     redisState.duplicates[0].emit('error', socketClosed());
-    hscan.resolve();
-
-    expect(await outcomeWithin(waiting, 200)).toBe('rejected');
+    await expect(waiting).rejects.toThrow('Socket closed unexpectedly');
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('RedisStringsHandler.get() misses fast while setup retries, then reads Redis', async () => {
