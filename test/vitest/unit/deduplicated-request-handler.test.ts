@@ -57,6 +57,26 @@ describe('DeduplicatedRequestHandler', () => {
     expect(get).toHaveBeenCalledTimes(2);
   });
 
+  it('expires a fetched value one cache lifetime after the reply', async () => {
+    vi.useFakeTimers();
+    const get = vi
+      .fn<Get>()
+      .mockImplementationOnce(
+        () => new Promise((resolve) => setTimeout(() => resolve('v1'), 150)),
+      )
+      .mockResolvedValue('v2');
+    const handler = new DeduplicatedRequestHandler(get, 100, localMap());
+    const read = () => handler.deduplicatedFunction('k')('k', signal);
+
+    const pending = read();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(await pending).toBe('v1');
+    await vi.advanceTimersByTimeAsync(99);
+    expect(await read()).toBe('v1');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await read()).toBe('v2');
+  });
+
   it('the expiry timer of an older seed does not remove a newer seed', async () => {
     vi.useFakeTimers();
     const get = vi.fn<Get>(async () => 'from redis');

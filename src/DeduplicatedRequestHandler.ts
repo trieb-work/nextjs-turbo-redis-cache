@@ -1,3 +1,5 @@
+/// <reference lib="es2021.weakref" />
+
 import { debugVerbose } from './utils/debug';
 import { SyncedMap } from './SyncedMap';
 
@@ -38,7 +40,7 @@ export class DeduplicatedRequestHandler<
       String(value).substring(0, 200),
     );
 
-    this.expireLater(key, resultPromise);
+    this.expireLater(key, new WeakRef(resultPromise));
     return resultPromise;
   }
 
@@ -52,14 +54,15 @@ export class DeduplicatedRequestHandler<
     }
   }
 
-  // Each instance runs its own timer, so the expiry is local and does not
-  // publish a sync message.
+  // A timer can outlive the cache entry. Only the cache should retain its value.
   private expireLater(
     key: string,
-    promise: Promise<K>,
+    entry: WeakRef<Promise<K>>,
     afterMs = this.cachingTimeMs,
   ): void {
     setTimeout(() => {
+      const promise = entry.deref();
+      if (!promise) return;
       debugVerbose(
         'DeduplicatedRequestHandler expiring key from inMemoryDeduplicationCache after',
         key,
@@ -104,12 +107,13 @@ export class DeduplicatedRequestHandler<
         'did not find key in inMemoryDeduplicationCache. Fetching it now',
       );
 
+      const entry = new WeakRef(promise);
       promise.then(
-        () => this.expireLater(key, promise),
+        () => this.expireLater(key, entry),
         () =>
           this.expireLater(
             key,
-            promise,
+            entry,
             Math.min(this.cachingTimeMs, FAILED_REQUEST_CACHE_MS),
           ),
       );
