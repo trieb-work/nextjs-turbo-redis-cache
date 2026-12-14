@@ -62,7 +62,7 @@
     "nextjs-turbo-redis-cache"
   ],
   "author": "TRWK <info@trwk.de>",
-  "license": "ISC",
+  "license": "MIT",
   "description": "Designed for speed, scalability, and optimized performance, nextjs-turbo-redis-cache is your custom cache handler for demanding production environments.",
   "publishConfig": {
     "access": "public",
