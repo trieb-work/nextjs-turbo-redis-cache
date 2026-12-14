@@ -415,7 +415,9 @@ Returning `undefined` when both `cacheControl.expire` and `revalidate` are absen
 
 **Dedup cache vs Redis UNLINK**
 
-`updateTags` no longer deletes Redis entries (Next.js `DefaultCacheHandler` does not either). A 10s in-memory GET cache can still hold the pre-invalidation payload. `get()` must not `UNLINK` a Redis value that differs from the payload it just judged expired — that would delete a replacement written by another instance. Expired reads bypass dedup, compare-and-delete only the same serialized value, and `updateTags` evicts matching dedup entries.
+`updateTags` updates the tag manifest. `get()` checks the tags on each entry, including local copies. If a local value has expired, the handler reads Redis again and removes the Redis entry only if it still contains the expired value. This preserves a replacement from another instance.
+
+The local read cache accepts entries only after it subscribes to deletions. It clears its entries if the subscription fails. Reads can still go to Redis while the subscription recovers.
 
 **Rolling upgrades and `{ stale, expired }` objects**
 
