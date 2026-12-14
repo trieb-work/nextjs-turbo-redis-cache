@@ -76,7 +76,7 @@ describe('resolveCacheEntryTtlSeconds', () => {
     expect(ttl).toBe(9);
   });
 
-  it('never returns a TTL below one second', () => {
+  it('rounds a TTL below one second up to one second', () => {
     const ttl = resolveCacheEntryTtlSeconds(
       { revalidate: 1 },
       { kind: 'PAGES' },
@@ -86,7 +86,7 @@ describe('resolveCacheEntryTtlSeconds', () => {
     expect(ttl).toBe(1);
   });
 
-  it.each([Infinity, NaN])(
+  it.each([0, -5, Infinity, NaN])(
     'sets no TTL when estimateExpireAge returns %s',
     (value) => {
       const ttl = resolveCacheEntryTtlSeconds(
