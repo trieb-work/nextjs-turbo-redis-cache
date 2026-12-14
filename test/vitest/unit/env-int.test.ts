@@ -39,6 +39,8 @@ describe('parseEnvInt', () => {
     ['not set', undefined, 7],
     ['empty', '', 7],
     ['not a number', 'abc', 7],
+    ['with a unit', '1s', 7],
+    ['not an integer', '1.5', 7],
     ['below the minimum', '-5', 7],
     ['a valid number', '250', 250],
     ['zero', '0', 0],
