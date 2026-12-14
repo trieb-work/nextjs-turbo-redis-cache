@@ -554,7 +554,7 @@ describe('RedisStringsHandler', () => {
     expect((handler as any).revalidatedTagsMap.delete).not.toHaveBeenCalled();
   });
 
-  it('clears the revalidation marker only after a FETCH entry observes it', async () => {
+  it('keeps the revalidation marker after a FETCH entry observes it (#112)', async () => {
     const handler = new RedisStringsHandler({
       redisUrl: 'redis://localhost:6379',
       keyPrefix: 'test:',
@@ -583,9 +583,51 @@ describe('RedisStringsHandler', () => {
       'test:fetch-key',
     );
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect((handler as any).revalidatedTagsMap.delete).toHaveBeenCalledWith(
-      '_N_T_/pages/stale-page',
+    expect((handler as any).revalidatedTagsMap.delete).not.toHaveBeenCalled();
+  });
+
+  it('treats every FETCH entry of a revalidated page as stale, not only the first one read (#112)', async () => {
+    const handler = new RedisStringsHandler({
+      redisUrl: 'redis://localhost:6379',
+      keyPrefix: 'test:',
+      database: 0,
+      redisGetDeduplication: false,
+    });
+
+    const implicitTag = '_N_T_/en/page';
+    const markers = new Map<string, number>([[implicitTag, 101]]);
+    (handler as any).revalidatedTagsMap = {
+      waitUntilReady: vi.fn(async () => undefined),
+      get: vi.fn((tag: string) => markers.get(tag)),
+      delete: vi.fn(async (tag: string) => {
+        markers.delete(tag);
+      }),
+    };
+
+    const entries: Record<string, unknown> = {
+      'test:fetch-a': {
+        value: { kind: 'FETCH', data: {} },
+        lastModified: 100,
+        tags: [],
+      },
+      'test:fetch-b': {
+        value: { kind: 'FETCH', data: {} },
+        lastModified: 100,
+        tags: [],
+      },
+    };
+    (handler as any).client.get.mockImplementation(
+      async (_options: unknown, key: string) =>
+        entries[key] ? JSON.stringify(entries[key]) : null,
     );
+
+    const ctx = { kind: 'FETCH', softTags: [implicitTag] } as any;
+
+    expect(await handler.get('fetch-a', ctx)).toBeNull();
+    // let the background unlink/cleanup of the first stale read finish
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(await handler.get('fetch-b', ctx)).toBeNull();
+    expect(markers.get(implicitTag)).toBe(101);
   });
 
   it('returns non-fetch cache entries when tag revalidation is older than the entry', async () => {

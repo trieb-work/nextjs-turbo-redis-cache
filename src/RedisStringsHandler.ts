@@ -672,31 +672,23 @@ export default class RedisStringsHandler {
 
             // We don't await this cleanup since it can happen asynchronously in the background.
             // The cache entry is already considered invalid at this point.
-            this.client
-              .unlink(redisKey)
-              .catch((err) => {
-                // Log error but don't retry deletion since the cache entry will likely be
-                // updated immediately after via set(). A retry could dangerously execute
-                // after the new value is set.
-                console.error(
-                  'Error occurred while unlinking stale data. Error was:',
-                  err,
-                );
-              })
-              .finally(async () => {
-                // Only FETCH reads clear the shared revalidation marker. A page/route
-                // entry and one or more nested FETCH entries can all be tagged with
-                // the same implicit tag; if a page/route read deleted the marker
-                // here, a not-yet-read FETCH entry sharing that tag would lose the
-                // only signal it has that it is stale (its own Redis key can still
-                // exist when the direct sharedTagsMap-based delete in
-                // revalidateTag() raced with this entry's set()). Only FETCH reads
-                // are the intended (and only) consumer of this marker, so only they
-                // retire it once observed.
-                if (ctx.kind === 'FETCH') {
-                  await this.revalidatedTagsMap.delete(tag);
-                }
-              });
+            this.client.unlink(redisKey).catch((err) => {
+              // Log error but don't retry deletion since the cache entry will likely be
+              // updated immediately after via set(). A retry could dangerously execute
+              // after the new value is set.
+              console.error(
+                'Error occurred while unlinking stale data. Error was:',
+                err,
+              );
+            });
+
+            // Do not delete the tag from revalidatedTagsMap here. Every entry that
+            // carries this implicit tag and was modified before the revalidation
+            // (pages/routes and all nested FETCH entries of the page) compares
+            // against this marker. Deleting it on the first stale read made the
+            // other entries look fresh again (#112). The marker is one hash field
+            // per implicit tag and is overwritten by the next revalidation of the
+            // same tag.
 
             debug(
               'green',
