@@ -5,7 +5,7 @@ import { Suspense } from 'react';
 async function getTaggedData() {
   'use cache';
 
-  cacheLife({ stale: 5, revalidate: 10, expire: 60 });
+  cacheLife({ stale: 5, revalidate: 120, expire: 600 });
   cacheTag('cache-lab:tag');
 
   return {
@@ -44,7 +44,7 @@ async function CachedTaggedPanel() {
         <div>
           <dt className="font-medium">cacheLife</dt>
           <dd className="font-mono text-slate-700">
-            {'{ stale: 5, revalidate: 10, expire: 60 }'}
+            {'{ stale: 5, revalidate: 120, expire: 600 }'}
           </dd>
         </div>
       </dl>

@@ -1,8 +1,8 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 
 /**
- * Reloads the page until the locator text is not `before`. A background
- * refresh has no fixed duration, so a fixed wait is either slow or flaky.
+ * The fixtures must revalidate after the poll ends and expire no sooner than
+ * five minutes. Otherwise Next.js dev can refresh them without revalidateTag.
  */
 async function reloadUntilChanged(
   page: Page,
