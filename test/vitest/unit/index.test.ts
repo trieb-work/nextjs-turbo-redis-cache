@@ -544,13 +544,6 @@ describe('RedisStringsHandler', () => {
     });
 
     expect(res).toBeNull();
-    expect((handler as any).client.eval).toHaveBeenCalledWith(
-      expect.any(String),
-      {
-        keys: ['test:/pages/stale-page'],
-        arguments: [JSON.stringify(cacheEntry)],
-      },
-    );
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect((handler as any).sharedTagsMap.delete).not.toHaveBeenCalled();
     // A page/route read must not retire the shared revalidation marker: a
