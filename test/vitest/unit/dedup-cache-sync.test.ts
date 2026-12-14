@@ -10,6 +10,8 @@ const hoisted = vi.hoisted(() => {
   const published: { channel: string; message: string }[] = [];
   const control = {
     failSet: false,
+    getCount: 0,
+    holdSubscription: undefined as Promise<void> | undefined,
     // When set, GET reads the store at call time but resolves only after
     // this promise, like a slow Redis reply.
     holdGet: undefined as Promise<void> | undefined,
@@ -31,6 +33,11 @@ vi.mock('redis', () => {
     configGet: vi.fn(async () => ({ 'notify-keyspace-events': 'Exe' })),
     subscribe: vi.fn(
       async (channel: string, listener: (message: string) => void) => {
+        if (
+          channel.endsWith('__cacheComponents_inMemoryDeduplicationCache__')
+        ) {
+          await hoisted.control.holdSubscription;
+        }
         if (!hoisted.subscribers.has(channel)) {
           hoisted.subscribers.set(channel, new Set());
         }
@@ -44,6 +51,7 @@ vi.mock('redis', () => {
       return listeners.size;
     }),
     get: vi.fn(async (_opts: unknown, key: string) => {
+      hoisted.control.getCount++;
       const value = hoisted.store.get(key) ?? null;
       await hoisted.control.holdGet;
       return value;
@@ -267,6 +275,13 @@ describe('Cache Components in-memory read cache across instances', () => {
     hoisted.subscribers.clear();
     hoisted.published.length = 0;
     hoisted.control.failSet = false;
+    hoisted.control.getCount = 0;
+    hoisted.control.holdGet = undefined;
+    hoisted.control.holdSubscription = undefined;
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   async function createCacheComponentsInstance(redisGetDeduplication = true) {
@@ -317,6 +332,60 @@ describe('Cache Components in-memory read cache across instances', () => {
       expect(await read(reader)).toBe('v2');
     },
   );
+
+  it('does not cache reads before it can receive invalidations', async () => {
+    const writer = await createCacheComponentsInstance();
+    await write(writer, 'v1');
+    let subscribe!: () => void;
+    hoisted.control.holdSubscription = new Promise((resolve) => {
+      subscribe = resolve;
+    });
+    const reader = await createCacheComponentsInstance();
+    expect(await read(reader)).toBe('v1');
+    await write(writer, 'v2');
+    subscribe();
+    const channel =
+      'test::sync-channel:__cacheComponents_inMemoryDeduplicationCache__';
+    await vi.waitFor(() =>
+      expect(hoisted.subscribers.get(channel)?.size).toBe(2),
+    );
+
+    expect(await read(reader)).toBe('v2');
+    expect(await read(reader)).toBe('v2');
+    expect(hoisted.control.getCount).toBe(2);
+  });
+
+  it('does not let a delayed GET restore an entry invalidated by a peer', async () => {
+    const writer = await createCacheComponentsInstance();
+    const reader = await createCacheComponentsInstance();
+    await write(writer, 'v1');
+    let release!: () => void;
+    hoisted.control.holdGet = new Promise((resolve) => {
+      release = resolve;
+    });
+    const pending = read(reader);
+    await vi.waitFor(() => expect(hoisted.control.getCount).toBe(1));
+    await write(writer, 'v2');
+    release();
+
+    expect(await pending).toBe('v1');
+    expect(await read(reader)).toBe('v2');
+  });
+
+  it('keeps the peer copy when SET fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const writer = await createCacheComponentsInstance();
+    const reader = await createCacheComponentsInstance();
+    await write(writer, 'v1');
+    expect(await read(reader)).toBe('v1');
+    hoisted.published.length = 0;
+    hoisted.control.failSet = true;
+
+    await expect(write(writer, 'v2')).rejects.toThrow('SET failed');
+    expect(hoisted.published).toEqual([]);
+    expect(await read(reader)).toBe('v1');
+    expect(hoisted.control.getCount).toBe(1);
+  });
 
   it('drops a cached miss on another instance after set()', async () => {
     const writer = await createCacheComponentsInstance();

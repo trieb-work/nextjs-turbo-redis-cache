@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { SyncedMap } from '../../../src/SyncedMap';
 
 // Module-level knobs for the subscribe() mock so that behaviour persists
@@ -100,6 +100,41 @@ describe('SyncedMap.reconnectSubscriber() repro tests', () => {
 
   afterEach(() => {
     global.setTimeout = originalSetTimeout;
+    vi.restoreAllMocks();
+  });
+
+  it('keeps the failed subscriber closed if connect also emits an error', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const root = new MockClient();
+    const failed = new MockClient();
+    failed.isOpen = failed.isReady = false;
+    vi.spyOn(root, 'duplicate').mockReturnValueOnce(failed);
+    vi.spyOn(failed, 'connect').mockImplementationOnce(async () => {
+      failed.isOpen = true;
+      const error = new Error('connection lost');
+      failed.emit('error', error);
+      throw error;
+    });
+
+    const map = createMap(root);
+    await vi.waitFor(() => map.waitUntilReady(), { timeout: 3_000 });
+    expect(failed.isOpen).toBe(false);
+    await map.set('page', 'fresh');
+    expect(map.get('page')).toBe('fresh');
+  });
+
+  it('drops local entries as soon as the subscriber disconnects', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const root = new MockClient();
+    const subscriber = new MockClient();
+    vi.spyOn(root, 'duplicate').mockReturnValueOnce(subscriber);
+    const map = createMap(root);
+    await map.waitUntilReady();
+    await map.set('page', 'old');
+    expect(map.get('page')).toBe('old');
+
+    subscriber.emit('error', new Error('connection lost'));
+    expect(map.has('page')).toBe(false);
   });
 
   it('Issue 2: first backoff delay should be 500ms, not 1000ms', async () => {
