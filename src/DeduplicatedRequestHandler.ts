@@ -1,5 +1,10 @@
 import { debugVerbose } from './utils/debug';
 import { SyncedMap } from './SyncedMap';
+
+// How long a failed request stays cached. Long enough that a slow or failing
+// Redis gets at most one GET per key and second from each instance, short
+// enough that reads recover soon after Redis does.
+const FAILED_REQUEST_CACHE_MS = 1_000;
 export class DeduplicatedRequestHandler<
   T extends (...args: [never, never]) => Promise<K>,
   K,
@@ -49,23 +54,27 @@ export class DeduplicatedRequestHandler<
 
   // Each instance runs its own timer, so the expiry is local and does not
   // publish a sync message.
-  private expireLater(key: string, promise: Promise<K>): void {
+  private expireLater(
+    key: string,
+    promise: Promise<K>,
+    afterMs = this.cachingTimeMs,
+  ): void {
     setTimeout(() => {
       debugVerbose(
         'DeduplicatedRequestHandler expiring key from inMemoryDeduplicationCache after',
         key,
-        this.cachingTimeMs,
+        afterMs,
         'ms',
       );
       this.forget(key, promise);
-    }, this.cachingTimeMs);
+    }, afterMs);
   }
 
   /**
    * Returns a function that shares one pending or recent result per key. A
    * fetched result expires `cachingTimeMs` after it settles. A rejected
-   * request is removed at once, so the next caller tries again instead of
-   * getting the same error replayed.
+   * request expires after at most one second, so callers get the same error
+   * for a short time only and then try again.
    *
    * Callers get the cached promise itself, not a copy. Both handlers cache
    * strings, which are immutable.
@@ -97,7 +106,12 @@ export class DeduplicatedRequestHandler<
 
       promise.then(
         () => this.expireLater(key, promise),
-        () => this.forget(key, promise),
+        () =>
+          this.expireLater(
+            key,
+            promise,
+            Math.min(this.cachingTimeMs, FAILED_REQUEST_CACHE_MS),
+          ),
       );
       return promise;
     };

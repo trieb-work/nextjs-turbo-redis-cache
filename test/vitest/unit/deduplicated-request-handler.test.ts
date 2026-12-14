@@ -38,20 +38,22 @@ describe('DeduplicatedRequestHandler', () => {
     expect(get).toHaveBeenCalledOnce();
   });
 
-  it('does not replay a rejected request to the next caller', async () => {
+  it('retries a rejected request after one second, not after the caching time', async () => {
+    vi.useFakeTimers();
     const get = vi
       .fn<Get>()
       .mockRejectedValueOnce(new Error('connection lost'))
       .mockResolvedValueOnce('value');
     const handler = new DeduplicatedRequestHandler(get, 10_000, localMap());
+    const read = () => handler.deduplicatedFunction('k')('k', signal);
 
-    await expect(
-      handler.deduplicatedFunction('k')('k', signal),
-    ).rejects.toThrow('connection lost');
+    await expect(read()).rejects.toThrow('connection lost');
+    await vi.advanceTimersByTimeAsync(999);
+    await expect(read()).rejects.toThrow('connection lost');
+    expect(get).toHaveBeenCalledOnce();
 
-    await expect(handler.deduplicatedFunction('k')('k', signal)).resolves.toBe(
-      'value',
-    );
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(read()).resolves.toBe('value');
     expect(get).toHaveBeenCalledTimes(2);
   });
 
