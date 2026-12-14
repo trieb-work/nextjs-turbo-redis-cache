@@ -283,7 +283,6 @@ const SUPPORTED_SET_KINDS = [
  * an entry with a null value.
  */
 function malformedCacheEntryReason(entry: CacheEntry): string | undefined {
-  if (typeof entry !== 'object') return 'not an object';
   if (!Array.isArray(entry.tags)) return 'missing tags';
   if (entry.value === undefined) return 'missing value';
   if (!Number.isFinite(entry.lastModified)) return 'missing lastModified';
