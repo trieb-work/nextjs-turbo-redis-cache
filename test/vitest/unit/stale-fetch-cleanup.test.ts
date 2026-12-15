@@ -106,6 +106,33 @@ describe('RedisStringsHandler stale FETCH reads', () => {
     expect(server.store.has('stale:fetch-e')).toBe(false);
   });
 
+  it('sends one cleanup for readers that share a stale GET', async () => {
+    const reader = new RedisStringsHandler({
+      redisUrl: server.url,
+      database: 0,
+      keyPrefix: 'stale:',
+    });
+    const key = 'fetch-shared';
+    await reader.set(key, fetchValue('old'), setCtx);
+    await tick();
+    await reader.revalidateTag(PAGE_TAG);
+
+    const results = await Promise.all(
+      Array.from({ length: 8 }, () => reader.get(key, fetchCtx(key))),
+    );
+    expect(results).toEqual(Array(8).fill(null));
+
+    // A round trip on the same connection includes all queued cleanup commands.
+    await reader.get('barrier', fetchCtx('barrier'));
+    expect(server.store.has('stale:' + key)).toBe(false);
+    expect(
+      server.received.filter(
+        ([command, , , redisKey]) =>
+          command === 'EVAL' && redisKey === 'stale:' + key,
+      ),
+    ).toHaveLength(1);
+  });
+
   it('removes a stale entry that nobody replaced', async () => {
     await handler.set('fetch-d', fetchValue('d'), setCtx);
     await tick();

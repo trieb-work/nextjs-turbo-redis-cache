@@ -284,6 +284,7 @@ export default class RedisStringsHandler {
   private sharedTagsMap: SyncedMap<string[]>;
   private revalidatedTagsMap: SyncedMap<number>;
   private inMemoryDeduplicationCache: SyncedMap<Promise<string | null>>;
+  private readonly staleReads = new WeakSet<Promise<string | null>>();
   private getTimeoutMs: number;
   private writeTimeoutMs: number;
   private redisGet: AbortableGet;
@@ -568,6 +569,10 @@ export default class RedisStringsHandler {
         }
         throw error;
       });
+      // Capture the shared GET before a concurrent set() can replace it.
+      const sharedRead = this.redisGetDeduplication
+        ? this.inMemoryDeduplicationCache.get(key)
+        : undefined;
       const serializedCacheEntry = await redisErrorHandler(
         'RedisStringsHandler.get(), operation: get' +
           (this.redisGetDeduplication ? 'deduplicated' : '') +
@@ -608,12 +613,6 @@ export default class RedisStringsHandler {
         );
         return null;
       }
-
-      debug(
-        'green',
-        'RedisStringsHandler.get() finished with result (cacheEntry)',
-        JSON.stringify(cacheEntry).substring(0, 200),
-      );
 
       if (!cacheEntry) {
         return null;
@@ -669,6 +668,12 @@ export default class RedisStringsHandler {
           // If we have a revalidation time for this tag and it's more recent than when
           // this cache entry was last modified, the entry is stale
           if (revalidationTime && revalidationTime > cacheEntry.lastModified) {
+            // Readers of the same GET need only one cleanup. A later GET
+            // for the same key has its own promise and can clean up again.
+            if (sharedRead) {
+              if (this.staleReads.has(sharedRead)) return null;
+              this.staleReads.add(sharedRead);
+            }
             const redisKey = this.keyPrefix + key;
 
             // Remove only this key, and only while it still holds the stale
@@ -682,6 +687,7 @@ export default class RedisStringsHandler {
               redisKey,
               serializedCacheEntry,
             ).catch((err) => {
+              if (sharedRead) this.staleReads.delete(sharedRead);
               console.error(
                 'Error occurred while unlinking stale data. Error was:',
                 err,
