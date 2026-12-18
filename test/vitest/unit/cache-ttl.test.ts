@@ -64,4 +64,38 @@ describe('resolveCacheEntryTtlSeconds', () => {
 
     expect(ttl).toBe(72);
   });
+
+  it('rounds a fractional estimateExpireAge result up to whole seconds', () => {
+    // Redis SET EX only accepts integers; 7 * 1.2 = 8.4 made SET fail.
+    const ttl = resolveCacheEntryTtlSeconds(
+      { cacheControl: { revalidate: 7, expire: undefined } },
+      { kind: 'APP_PAGE' },
+      { estimateExpireAge, defaultStaleAge },
+    );
+
+    expect(ttl).toBe(9);
+  });
+
+  it('rounds a TTL below one second up to one second', () => {
+    const ttl = resolveCacheEntryTtlSeconds(
+      { revalidate: 1 },
+      { kind: 'PAGES' },
+      { estimateExpireAge: (staleAge) => staleAge * 0.1, defaultStaleAge },
+    );
+
+    expect(ttl).toBe(1);
+  });
+
+  it.each([0, -5, Infinity, NaN])(
+    'sets no TTL when estimateExpireAge returns %s',
+    (value) => {
+      const ttl = resolveCacheEntryTtlSeconds(
+        { revalidate: false },
+        { kind: 'PAGES' },
+        { estimateExpireAge: () => value, defaultStaleAge },
+      );
+
+      expect(ttl).toBeUndefined();
+    },
+  );
 });
