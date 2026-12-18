@@ -41,14 +41,22 @@ export function resolveCacheEntryTtlSeconds(
   const revalidate = resolveRevalidateValue(ctx, data);
 
   if (revalidate === false) {
-    return options.estimateExpireAge(options.defaultStaleAge);
+    return toWholeSeconds(options.estimateExpireAge(options.defaultStaleAge));
   }
 
   if (revalidate && Number.isSafeInteger(revalidate) && revalidate > 0) {
-    return options.estimateExpireAge(revalidate);
+    return toWholeSeconds(options.estimateExpireAge(revalidate));
   }
 
   return undefined;
+}
+
+// Redis `SET ... EX` rejects non-integer values, and the default
+// estimateExpireAge (revalidate * 1.2) is often fractional. A result of 0 or
+// less, NaN or Infinity sets no TTL, as 0 did before.
+function toWholeSeconds(seconds: number): number | undefined {
+  if (!Number.isFinite(seconds) || seconds <= 0) return undefined;
+  return Math.ceil(seconds);
 }
 
 function resolveRevalidateValue(
