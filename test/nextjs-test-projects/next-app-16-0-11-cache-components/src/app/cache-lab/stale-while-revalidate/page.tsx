@@ -9,11 +9,7 @@ function sleep(ms: number): Promise<void> {
 async function getSlowTaggedValue() {
   'use cache';
 
-  // Keep this short so you can observe SWR behavior quickly.
-  // stale: after 2s the entry is considered stale
-  // revalidate: after 8s Next may attempt to refresh
-  // expire: after 60s it must be recomputed
-  cacheLife({ stale: 2, revalidate: 8, expire: 60 });
+  cacheLife({ stale: 2, revalidate: 120, expire: 600 });
   cacheTag('cache-lab:swr');
 
   // Make regeneration visibly expensive so you can tell whether the request was
@@ -121,7 +117,7 @@ export default function StaleWhileRevalidatePage() {
             If SWR is not working, the reload will block for ~3 seconds.
           </div>
           <div className="text-xs text-slate-500">
-            cacheLife: {'{ stale: 2, revalidate: 8, expire: 60 }'}
+            cacheLife: {'{ stale: 2, revalidate: 120, expire: 600 }'}
           </div>
         </div>
       </div>
