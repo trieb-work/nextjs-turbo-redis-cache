@@ -5,6 +5,7 @@ import { debug, isEnvFlagEnabled } from './utils/debug';
 import { CacheValueSerializer, jsonCacheValueSerializer } from './serializer';
 import { resolveCacheEntryTtlSeconds } from './utils/cacheTtl';
 import { shouldDeferRedisConnection } from './utils/redisConnection';
+import { parseEnvInt, parseEnvTimeout } from './utils/env';
 import { AbortableGet, createAbortableGet } from './utils/abortableGet';
 import { RedisTimeoutError, untilDeadline } from './utils/deadline';
 import { clusterSafeUnlink } from './utils/clusterSafeUnlink';
@@ -312,12 +313,8 @@ export default class RedisStringsHandler {
       process.env.VERCEL_URL ||
       'UNDEFINED_URL_',
     sharedTagsKey = '__sharedTags__',
-    getTimeoutMs = process.env.REDIS_COMMAND_TIMEOUT_MS
-      ? (Number.parseInt(process.env.REDIS_COMMAND_TIMEOUT_MS) ?? 500)
-      : 500,
-    writeTimeoutMs = process.env.REDIS_WRITE_TIMEOUT_MS
-      ? Number.parseInt(process.env.REDIS_WRITE_TIMEOUT_MS) || getTimeoutMs
-      : getTimeoutMs,
+    getTimeoutMs = parseEnvTimeout('REDIS_COMMAND_TIMEOUT_MS', 500),
+    writeTimeoutMs = parseEnvTimeout('REDIS_WRITE_TIMEOUT_MS', getTimeoutMs),
     revalidateTagQuerySize = 250,
     avgResyncIntervalMs = 60 * 60 * 1_000,
     redisGetDeduplication = true,
@@ -325,10 +322,10 @@ export default class RedisStringsHandler {
     defaultStaleAge = 60 * 60 * 24 * 14,
     estimateExpireAge = (staleAge) =>
       process.env.VERCEL_ENV === 'production' ? staleAge * 2 : staleAge * 1.2,
-    killContainerOnErrorThreshold = process.env
-      .KILL_CONTAINER_ON_ERROR_THRESHOLD
-      ? (Number.parseInt(process.env.KILL_CONTAINER_ON_ERROR_THRESHOLD) ?? 0)
-      : 0,
+    killContainerOnErrorThreshold = parseEnvInt(
+      'KILL_CONTAINER_ON_ERROR_THRESHOLD',
+      0,
+    ),
     revalidateTagDeleteConcurrency = 16,
     socketOptions,
     clientOptions,
