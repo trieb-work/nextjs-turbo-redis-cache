@@ -1,3 +1,4 @@
+const RESET = '\x1b[0m';
 const FALSY_ENV_VALUES = new Set(['', 'false', '0', 'no', 'off']);
 
 /**
@@ -32,12 +33,16 @@ export function debug(
     none: '',
   };
   if (isEnvFlagEnabled('DEBUG_CACHE_HANDLER')) {
-    console.log(colorCode[color], 'DEBUG CACHE HANDLER: ', ...args);
+    console.log(colorCode[color], 'DEBUG CACHE HANDLER: ', ...args, RESET);
   }
 }
 
-export function debugVerbose(color: string, ...args: unknown[]) {
-  if (isEnvFlagEnabled('DEBUG_CACHE_HANDLER_VERBOSE_VERBOSE')) {
-    console.log('\x1b[35m', 'DEBUG SYNCED MAP: ', ...args);
+export function debugVerbose(...args: unknown[]): void {
+  const flag =
+    process.env.DEBUG_CACHE_HANDLER_VERBOSE === undefined
+      ? 'DEBUG_CACHE_HANDLER_VERBOSE_VERBOSE'
+      : 'DEBUG_CACHE_HANDLER_VERBOSE';
+  if (isEnvFlagEnabled(flag)) {
+    console.log('\x1b[35m', 'DEBUG CACHE HANDLER (verbose): ', ...args, RESET);
   }
 }
