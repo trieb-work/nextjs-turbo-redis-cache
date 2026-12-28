@@ -116,7 +116,7 @@ When `revalidateTag("product")` is called, the handler iterates `sharedTagsMap` 
 
 ### 1. Redis Hash (persistent state)
 
-Every `set()` writes to both the local map **and** a Redis Hash (`HSET`). On startup, `initialSync()` uses `HSCAN` to load the full hash into memory. A periodic re-sync (default ~1 hour, jittered) guards against drift.
+Every `set()` writes to both the local map **and** a Redis Hash (`HSET`). On startup and after a reconnect, the map subscribes before it loads the hash with `HSCAN`. A periodic sync (about once per hour by default) also reloads the hash. Each scan builds a new map and keeps any local or subscriber changes that arrived during the scan. Only startup and periodic syncs remove orphaned tag records. They skip keys that changed during the scan.
 
 ### 2. Pub/Sub (real-time cross-instance sync)
 
