@@ -24,12 +24,25 @@ type SyncedMapOptions = {
   customizedSync?: CustomizedSync;
 };
 
-export type SyncMessage<V> = {
-  type: 'insert' | 'delete';
-  key?: string;
-  value?: V;
-  keys?: string[];
-};
+export type SyncMessage<V> =
+  | { type: 'insert'; key: string; value: V }
+  | { type: 'delete'; keys: string[] }
+  | { type: 'expire'; entries: [string, number][] };
+
+const EXPIRE_TAGS = `
+local removed = {}
+for i = 2, #ARGV, 2 do
+  local tag, timestamp = ARGV[i], ARGV[i + 1]
+  if redis.call('HGET', KEYS[1], tag) == timestamp then
+    redis.call('HDEL', KEYS[1], tag)
+    removed[#removed + 1] = {tag, tonumber(timestamp)}
+  end
+end
+if #removed > 0 then
+  redis.call('PUBLISH', ARGV[1], cjson.encode({type = 'expire', entries = removed}))
+end
+return #removed
+`;
 
 const SYNC_CHANNEL_SUFFIX = ':sync-channel:';
 export class SyncedMap<V> {
@@ -184,7 +197,14 @@ export class SyncedMap<V> {
 
   private async setupPubSub() {
     const syncHandler = async (message: string) => {
-      const syncMessage: SyncMessage<V> = JSON.parse(message);
+      let syncMessage: SyncMessage<V> = JSON.parse(message);
+      if (syncMessage.type === 'expire') {
+        const keys = [];
+        for (const [tag, timestamp] of syncMessage.entries) {
+          if (this.map.get(tag) === timestamp) keys.push(tag);
+        }
+        syncMessage = { type: 'delete', keys };
+      }
       if (syncMessage.type === 'insert') {
         if (syncMessage.key !== undefined && syncMessage.value !== undefined) {
           this.map.set(syncMessage.key, syncMessage.value);
@@ -425,6 +445,19 @@ export class SyncedMap<V> {
       ),
     );
     await Promise.all(operations);
+  }
+
+  public async expireTags(
+    this: SyncedMap<number>,
+    entries: [string, number][],
+  ): Promise<void> {
+    await this.client.eval(EXPIRE_TAGS, {
+      keys: [this.keyPrefix + this.redisKey],
+      arguments: [
+        this.syncChannel,
+        ...entries.flatMap(([tag, timestamp]) => [tag, String(timestamp)]),
+      ],
+    });
   }
 
   public async delete(
