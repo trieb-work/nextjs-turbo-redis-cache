@@ -19,7 +19,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -29,7 +29,7 @@ jobs:
       # Node 22 ships npm 10.x; OIDC trusted publishing needs npm >=11.5.1 at publish time.
       # Keep CI on 22; only the release job needs the newer runtime for @semantic-release/npm.
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
           cache: 'pnpm'
