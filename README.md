@@ -375,7 +375,7 @@ In practice, most deployments run multiple application instances, which introduc
 
 #### Source 1: SyncedMap Pub/Sub propagation (both handlers)
 
-Both `RedisStringsHandler` and `CacheComponentsHandler` maintain in-memory maps (`sharedTagsMap`, `revalidatedTagsMap`) that are synchronized across instances via Redis Pub/Sub (see [SyncedMap in ARCHITECTURE.md](./ARCHITECTURE.md#syncedmap--the-synchronization-primitive)). When a tag is revalidated on instance 1, the Pub/Sub message must propagate to instance 2 before its local maps reflect the change. Until the message arrives, `get()` on instance 2 may still consider a cache entry valid.
+`RedisStringsHandler` maintains `sharedTagsMap` and `revalidatedTagsMap`, and `CacheComponentsHandler` maintains `revalidatedTagsMap`. These in-memory maps are synchronized across instances via Redis Pub/Sub (see [SyncedMap in ARCHITECTURE.md](./ARCHITECTURE.md#syncedmap--the-synchronization-primitive)). When a tag is revalidated on instance 1, the Pub/Sub message must propagate to instance 2 before its local maps reflect the change. Until the message arrives, `get()` on instance 2 may still consider a cache entry valid.
 
 This is especially relevant for **implicit tags** (`_N_T_` prefix): when `revalidatePath("/products")` is called, the handler records a timestamp in `revalidatedTagsMap` and lazily invalidates nested fetch entries on the next `get()`. If another instance hasn't received the Pub/Sub update yet, it can serve a stale fetch result.
 
@@ -395,7 +395,9 @@ Instance 2: served get A → 1     (should already be deleted)
 Instance 1: served delete A
 ```
 
-When `revalidateTag` / `updateTags` runs, it also deletes the affected keys from the `inMemoryDeduplicationCache` and broadcasts this deletion via Pub/Sub. So the consistency window is bounded by the Pub/Sub propagation time (typically 5–100ms), not the full `inMemoryCachingTime`. Only if the Pub/Sub message is lost would the stale entry persist for the full caching duration.
+When `revalidateTag` runs, it also deletes the affected keys from the `inMemoryDeduplicationCache` and broadcasts this deletion via Pub/Sub. So the consistency window is bounded by the Pub/Sub propagation time (typically 5–100ms), not the full `inMemoryCachingTime`. Only if the Pub/Sub message is lost would the stale entry persist for the full caching duration.
+
+For Cache Components, `updateTags` does not delete keys from the `inMemoryDeduplicationCache`. It writes the tag manifest, which is synced via Pub/Sub. Each `get()` checks the tags of the entry against this manifest, also when the value comes from the in-memory cache. So the same Pub/Sub propagation window applies.
 
 #### Practical impact
 

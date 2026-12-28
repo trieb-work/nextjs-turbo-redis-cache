@@ -38,6 +38,7 @@ export class SyncedMap<V> {
   private map: Map<string, V>;
   private keyPrefix: string;
   private syncChannel: string;
+  private subscribed = false;
   private redisKey: string;
   private database: number;
   private querySize: number;
@@ -235,6 +236,8 @@ export class SyncedMap<V> {
       // calls, which meant if subscribe threw during an outage the handler
       // was never attached and the subscriber was permanently dead.
       this.subscriberClient.on('error', async (err) => {
+        this.subscribed = false;
+        if (this.customizedSync?.withoutRedisHashmap) this.map.clear();
         console.error('Subscriber client error:', err);
         await this.reconnectSubscriber();
       });
@@ -293,22 +296,24 @@ export class SyncedMap<V> {
         }
       }
 
+      const subscriber = this.subscriberClient;
       await Promise.all([
         // We use a custom channel for insert/delete For the following reason:
         // With custom channel we can delete multiple entries in one message. If we would listen to unlink / del we
         // could get thousands of messages for one revalidateTag (For example revalidateTag("algolia") would send an enormous amount of network packages)
         // Also we can send the value in the message for insert
-        this.subscriberClient.subscribe(this.syncChannel, syncHandler),
+        subscriber.subscribe(this.syncChannel, syncHandler),
         // Subscribe to Redis keyevent notifications for evicted and expired keys
-        this.subscriberClient.subscribe(
+        subscriber.subscribe(
           `__keyevent@${this.database}__:evicted`,
           keyEventHandler,
         ),
-        this.subscriberClient.subscribe(
+        subscriber.subscribe(
           `__keyevent@${this.database}__:expired`,
           keyEventHandler,
         ),
       ]);
+      if (subscriber === this.subscriberClient) this.subscribed = true;
     } catch (error) {
       console.error('Error setting up pub/sub client:', error);
       throw error;
@@ -378,6 +383,8 @@ export class SyncedMap<V> {
   }
 
   public async set(key: string, value: V): Promise<void> {
+    // A local read cache cannot recover deletes it missed before subscribing.
+    if (this.customizedSync?.withoutRedisHashmap && !this.subscribed) return;
     debugVerbose(
       'SyncedMap.set() called with key',
       key,
