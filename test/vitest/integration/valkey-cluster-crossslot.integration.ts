@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawn } from 'child_process';
 import { createClient, type RedisClientType } from 'redis';
 import RedisStringsHandler from '../../../src/RedisStringsHandler';
+import { compareAndUnlink } from '../../../src/utils/compareAndUnlink';
 import { redisClusterKeySlot } from '../../../src/utils/clusterSafeUnlink';
 
 const CONTAINER_NAME = `valkey-crossslot-${process.pid}`;
@@ -158,6 +159,24 @@ describe('RedisStringsHandler Valkey cluster tag invalidation', () => {
     ).rejects.toThrow(/CROSSSLOT/);
     await expect(redis.exists('cache:item:a')).resolves.toBe(1);
     await expect(redis.exists('cache:item:b')).resolves.toBe(1);
+  });
+
+  it('removes a large entry without sending it back or deleting a replacement', async () => {
+    const key = 'cache:large';
+    const html = 'é'.repeat(64 * 1024);
+    const old = JSON.stringify({ lastModified: 1, html: html + 'a' });
+    const replacement = JSON.stringify({ lastModified: 1, html: html + 'b' });
+    await redis.set(key, replacement);
+
+    const inputBytes = async () =>
+      Number(/total_net_input_bytes:(\d+)/.exec(await redis.info('stats'))![1]);
+    const start = await inputBytes();
+    expect(await compareAndUnlink(redis, key, old)).toBe(false);
+    expect(await redis.get(key)).toBe(replacement);
+    expect(await compareAndUnlink(redis, key, replacement)).toBe(true);
+    expect(await redis.exists(key)).toBe(0);
+    expect(await compareAndUnlink(redis, key, replacement)).toBe(false);
+    expect((await inputBytes()) - start).toBeLessThan(4096);
   });
 
   it('invalidates two same-tag entries from different hash slots', async () => {
