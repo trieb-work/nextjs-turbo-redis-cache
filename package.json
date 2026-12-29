@@ -81,7 +81,7 @@
     ]
   },
   "devDependencies": {
-    "@commitlint/cli": "^19.6.0",
+    "@commitlint/cli": "^21.3.0",
     "@commitlint/config-conventional": "^19.6.0",
     "@playwright/test": "^1.62.0",
     "@semantic-release/github": "12.0.9",
